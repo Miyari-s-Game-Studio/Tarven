@@ -1,0 +1,6 @@
+{
+  "name": "Remix: 异世界酒馆物语",
+  "description": "移动端的轻量放置自动战斗+角色养成+galgame游戏。玩家在游戏中扮演一个酒馆老板，管理AI生成的随机美少女，并派遣她们探索地下城。支持上传图片生成全新角色、怪物和状态。",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
