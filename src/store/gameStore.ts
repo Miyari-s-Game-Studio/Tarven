@@ -9,24 +9,35 @@ import {
     Replay,
     Skill,
     StatusEffect,
+    WorkshopInspectionRecord,
+    WorkshopWorkLog,
     WorldConfig,
 } from '../game/types';
 import {
+    calcWorkshopCreationCost,
+    calcWorkshopDailyIncome,
     defaultCharacterAppearance,
     defaultWorldConfig,
     getTavernCapacityUpgradeCost,
     initialState,
 } from './gameStore/defaults';
 import {DayAdvanceOrchestrator, DayAdvanceResult} from './gameStore/dayAdvance';
-import {normalizeCharacter, normalizeCharacters, normalizeWorldConfig} from './gameStore/normalizers';
+import {
+    normalizeCharacter,
+    normalizeCharacters,
+    normalizeWorkshopLogs,
+    normalizeWorldConfig,
+    normalizeWorkshops
+} from './gameStore/normalizers';
 import {idbStorage} from './gameStore/storage';
+import {createWorkshopActions, WorkshopActions} from './gameStore/workshopActions';
 
 const dayAdvanceOrchestrator = new DayAdvanceOrchestrator();
 
-export {defaultCharacterAppearance, defaultWorldConfig, getTavernCapacityUpgradeCost};
+export {calcWorkshopCreationCost, calcWorkshopDailyIncome, defaultCharacterAppearance, defaultWorldConfig, getTavernCapacityUpgradeCost};
 export type {DayAdvanceResult};
 
-export interface GameStore extends GameState {
+export interface GameStore extends GameState, WorkshopActions {
     addGold: (amount: number) => void;
     updateWorldConfig: (updates: Partial<WorldConfig>) => void;
     upgradeTavernCapacity: () => boolean;
@@ -55,6 +66,8 @@ export interface GameStore extends GameState {
     clearChatHistory: (charId: string) => void;
     addChatArchive: (charId: string, archive: { title: string; content: string; timestamp: number }) => void;
     addReplay: (replay: Replay) => void;
+    addWorkshopLog: (workshopId: string, entry: WorkshopWorkLog) => void;
+    addWorkshopInspection: (workshopId: string, entry: WorkshopInspectionRecord) => void;
     startExploration: (team: string[]) => void;
     advanceDay: () => Promise<DayAdvanceResult>;
     tick: () => void;
@@ -74,6 +87,8 @@ export const useGameStore = create<GameStore>()(
                     ...updates,
                 }),
             })),
+
+            ...createWorkshopActions(set, get),
 
             upgradeTavernCapacity: () => {
                 const state = get();
@@ -261,6 +276,20 @@ export const useGameStore = create<GameStore>()(
                 },
             })),
 
+            addWorkshopLog: (workshopId, entry) => set((state) => ({
+                workshopLogs: {
+                    ...state.workshopLogs,
+                    [workshopId]: [...(state.workshopLogs?.[workshopId] || []), entry],
+                },
+            })),
+
+            addWorkshopInspection: (workshopId, entry) => set((state) => ({
+                workshopInspections: {
+                    ...state.workshopInspections,
+                    [workshopId]: [...(state.workshopInspections?.[workshopId] || []), entry],
+                },
+            })),
+
             startExploration: (team) => set((state) => {
                 const newExploration: ExplorationState = {
                     team,
@@ -313,7 +342,10 @@ export const useGameStore = create<GameStore>()(
                     ...currentState,
                     ...typedPersistedState,
                     worldConfig: normalizeWorldConfig(typedPersistedState.worldConfig || currentState.worldConfig),
+                    workshops: normalizeWorkshops(typedPersistedState.workshops || currentState.workshops),
                     characters: normalizeCharacters(typedPersistedState.characters || currentState.characters),
+                    workshopLogs: normalizeWorkshopLogs(typedPersistedState.workshopLogs || currentState.workshopLogs) as Record<string, WorkshopWorkLog[]>,
+                    workshopInspections: normalizeWorkshopLogs(typedPersistedState.workshopInspections || currentState.workshopInspections) as Record<string, WorkshopInspectionRecord[]>,
                 };
             },
         }

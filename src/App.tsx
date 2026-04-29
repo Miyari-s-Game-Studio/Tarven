@@ -3,9 +3,10 @@ import { MobileLayout } from './components/MobileLayout';
 import { Tavern } from './features/Tavern';
 import { Library } from './features/Library';
 import { History as HistoryTab } from './features/History';
+import { Workshop } from './features/Workshop';
 import { ReplayViewer } from './features/ReplayViewer';
 import { GlobalModal } from './components/GlobalModal';
-import { Home, Book, Clock } from 'lucide-react';
+import { Home, Book, Clock, Hammer } from 'lucide-react';
 // GameLoop removed
 
 export default function App() {
@@ -14,6 +15,7 @@ export default function App() {
 
   const tabs = [
     { id: 'tavern', label: '大厅', icon: Home },
+    { id: 'workshop', label: '工作间', icon: Hammer },
     { id: 'library', label: '图鉴', icon: Book },
     { id: 'history', label: '物语', icon: Clock },
   ];
@@ -33,6 +35,7 @@ export default function App() {
       <GlobalModal />
       <MobileLayout tabs={tabs} activeTab={activeTab} onTabChange={setActiveTab}>
         {activeTab === 'tavern' && <Tavern onOpenReplay={setActiveReplayId} />}
+        {activeTab === 'workshop' && <Workshop />}
         {activeTab === 'library' && <Library />}
         {activeTab === 'history' && <HistoryTab />}
       </MobileLayout>

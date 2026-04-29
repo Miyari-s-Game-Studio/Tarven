@@ -7,9 +7,10 @@ import {
     Item,
     Monster,
     StatusEffect,
+    TavernWorkshop,
     WorldConfig
 } from "../game/types";
-import {ChatSellRequest, ChatTurnResult} from "./chatTypes";
+import {ChatSellRequest, ChatTurnResult, ChatWorkshopAssignmentRequest} from "./chatTypes";
 import {useGameStore} from "../store/gameStore";
 
 export type SummaryTrigger = 'endOfDay' | 'explorationDeparture';
@@ -471,6 +472,22 @@ const chatSummarySchema = {
     required: ['title', 'content']
 };
 
+const workshopWorkLogSchema = {
+    type: 'object',
+    properties: {
+        content: {type: 'string'}
+    },
+    required: ['content']
+};
+
+const workshopInspectionSchema = {
+    type: 'object',
+    properties: {
+        content: {type: 'string'}
+    },
+    required: ['content']
+};
+
 type CharacterBaseGenerationResult = {
     name: string;
     description: string;
@@ -867,6 +884,35 @@ function normalizeLookupText(value: unknown): string {
     return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
+function buildWorkshopSearchResult(query: string): string {
+    const store = useGameStore.getState();
+    const workshops = Object.values(store.workshops || {});
+    if (workshops.length === 0) {
+        return '酒馆当前还没有开放的工作间。';
+    }
+
+    const normalizedQuery = normalizeLookupText(query);
+    const matches = workshops.filter((workshop) => {
+        if (!normalizedQuery) return true;
+        const haystack = [workshop.name, workshop.environmentDescription, workshop.workDescription].join(' ').toLowerCase();
+        return haystack.includes(normalizedQuery);
+    });
+
+    if (matches.length === 0) {
+        return normalizedQuery
+            ? `没有找到与「${query.trim()}」相关的岗位。`
+            : '目前没有可检索的岗位。';
+    }
+
+    return matches
+        .map((workshop) => {
+            const workers = workshop.assignedCharacterIds.length;
+            const vacancies = Math.max(0, workshop.maxWorkers - workers);
+            return `岗位：${workshop.name}；工作内容：${workshop.workDescription || '未填写'}；环境：${workshop.environmentDescription || '未填写'}；日薪：${workshop.dailyWage}G；在岗 ${workers}/${workshop.maxWorkers}；空缺 ${vacancies}。`;
+        })
+        .join('\n');
+}
+
 function toPositiveInteger(value: unknown, fallback: number): number {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? Math.max(1, Math.round(parsed)) : fallback;
@@ -938,6 +984,64 @@ function resolveChatSellRequest(character: Character, rawArgs: any): { request?:
     };
 }
 
+function resolveWorkshopAssignmentRequest(character: Character, rawArgs: any): { request?: ChatWorkshopAssignmentRequest; error?: string } {
+    const store = useGameStore.getState();
+    const liveCharacter = store.characters[character.id] || character;
+    const workshops = Object.values(store.workshops || {});
+
+    if (!liveCharacter.isInTavern) {
+        return {error: `${liveCharacter.name} 当前不在酒馆，无法申请酒馆岗位。`};
+    }
+    if (liveCharacter.activeTask && liveCharacter.activeTask.type !== 'tavernJob') {
+        return {error: `${liveCharacter.name} 当前有其他任务，暂时不能申请工作。`};
+    }
+    if (workshops.length === 0) {
+        return {error: '当前没有可申请的工作间。'};
+    }
+
+    const workshopId = typeof rawArgs?.workshopId === 'string' ? rawArgs.workshopId.trim() : '';
+    const workshopName = typeof rawArgs?.workshopName === 'string' ? rawArgs.workshopName.trim() : '';
+    const reason = typeof rawArgs?.reason === 'string' ? rawArgs.reason.trim() : '';
+
+    let matched: TavernWorkshop | undefined = workshopId
+        ? store.workshops[workshopId]
+        : undefined;
+
+    if (!matched && workshopName) {
+        const normalizedName = normalizeLookupText(workshopName);
+        matched = workshops.find(workshop => normalizeLookupText(workshop.name) === normalizedName)
+            || workshops.find(workshop => normalizeLookupText(workshop.name).includes(normalizedName) || normalizedName.includes(normalizeLookupText(workshop.name)));
+    }
+
+    if (!matched) {
+        matched = workshops
+            .filter(workshop => workshop.assignedCharacterIds.length < workshop.maxWorkers)
+            .sort((a, b) => b.dailyWage - a.dailyWage)[0];
+    }
+
+    if (!matched) {
+        return {error: '未找到合适工作间。'};
+    }
+
+    if (matched.assignedCharacterIds.includes(liveCharacter.id)) {
+        return {error: `${liveCharacter.name} 已在「${matched.name}」工作。`};
+    }
+    if (matched.assignedCharacterIds.length >= matched.maxWorkers) {
+        return {error: `工作间「${matched.name}」已满员。`};
+    }
+
+    return {
+        request: {
+            characterId: liveCharacter.id,
+            characterName: liveCharacter.name,
+            workshopId: matched.id,
+            workshopName: matched.name,
+            dailyWage: matched.dailyWage,
+            reason: reason || undefined,
+        }
+    };
+}
+
 export async function chatWithCharacter(
     character: Character,
     userMessage: string,
@@ -952,7 +1056,9 @@ export async function chatWithCharacter(
 情境：${context}
 
 请用符合角色设定和情境的语气回复玩家。回答应偏向ADV文字游戏的风格，可以包含（表情或动作描写）。
-如果你想把自己背包里的物品卖给老板，必须调用 request_item_sale 函数，明确提出要卖的物品、数量与期望总价；在老板明确同意前，不要擅自认定交易已经完成。玩家同意或拒绝后，你会在后续消息中看到结果，再继续对话。`;
+当你缺钱（尤其是金币不足以支付房租）或者你对某个岗位感兴趣时，你应主动向老板提出想在酒馆工作，并可以先调用 search_tavern_jobs 检索岗位。
+如果你想把自己背包里的物品卖给老板，必须调用 request_item_sale 函数，明确提出要卖的物品、数量与期望总价；在老板明确同意前，不要擅自认定交易已经完成。玩家同意或拒绝后，你会在后续消息中看到结果，再继续对话。
+如果你想申请进入某个工作间，必须调用 request_workshop_assignment 函数发起正式申请；在老板同意前，不要默认已经入岗。`;
 
     const availableTools: OpenAI.Chat.ChatCompletionTool[] = [
         {
@@ -1024,6 +1130,19 @@ export async function chatWithCharacter(
         {
             type: "function",
             function: {
+                name: "search_tavern_jobs",
+                description: "检索酒馆工作间与岗位信息，可按关键词过滤（岗位名、环境描述、工作内容）。",
+                parameters: {
+                    type: "object",
+                    properties: {
+                        query: {type: "string", description: "可选的搜索关键词。"}
+                    }
+                }
+            }
+        },
+        {
+            type: "function",
+            function: {
                 name: "request_item_sale",
                 description: "向玩家正式提出出售背包物品的请求。调用后界面会弹出交易确认框，玩家可以同意或拒绝。expectedPrice 表示这次交易的总价。",
                 parameters: {
@@ -1038,6 +1157,21 @@ export async function chatWithCharacter(
                     required: ["itemName", "expectedPrice"]
                 }
             }
+        },
+        {
+            type: "function",
+            function: {
+                name: "request_workshop_assignment",
+                description: "当角色想正式申请某个工作间岗位时调用。调用后会弹出老板审批框，老板同意后才会入岗。",
+                parameters: {
+                    type: "object",
+                    properties: {
+                        workshopId: {type: "string", description: "可选，想申请的工作间 ID。"},
+                        workshopName: {type: "string", description: "可选，想申请的工作间名称。"},
+                        reason: {type: "string", description: "可选，向老板说明申请理由。"}
+                    }
+                }
+            }
         }
     ];
 
@@ -1045,6 +1179,7 @@ export async function chatWithCharacter(
         const store = useGameStore.getState();
         const results: Array<{ role: 'tool'; tool_call_id: string; content: string }> = [];
         let pendingSellRequest: ChatSellRequest | undefined;
+        let pendingWorkshopAssignmentRequest: ChatWorkshopAssignmentRequest | undefined;
 
         for (const call of toolCalls) {
             if (call.type !== "function") continue;
@@ -1112,6 +1247,17 @@ export async function chatWithCharacter(
                 } else {
                     output = resolved.error || '暂时无法发起这笔交易请求。';
                 }
+            } else if (call.function.name === "search_tavern_jobs") {
+                output = buildWorkshopSearchResult(args.query || '');
+            } else if (call.function.name === "request_workshop_assignment") {
+                const resolved = resolveWorkshopAssignmentRequest(character, args);
+                if (resolved.request && !pendingWorkshopAssignmentRequest) {
+                    pendingWorkshopAssignmentRequest = resolved.request;
+                    shouldPauseForDecision = true;
+                    if (onChunk) onChunk(`\n（她认真地递上了一份岗位申请，等待你的决定……）\n`);
+                } else {
+                    output = resolved.error || '暂时无法发起岗位申请。';
+                }
             }
 
             if (!shouldPauseForDecision) {
@@ -1127,6 +1273,7 @@ export async function chatWithCharacter(
         return {
             toolResults: results,
             pendingSellRequest,
+            pendingWorkshopAssignmentRequest,
         };
     };
 
@@ -1195,11 +1342,17 @@ export async function chatWithCharacter(
                         tool_calls: toolCallsArray
                     });
 
-                    const {toolResults, pendingSellRequest} = handleToolCalls(toolCallsArray);
+                    const {toolResults, pendingSellRequest, pendingWorkshopAssignmentRequest} = handleToolCalls(toolCallsArray);
                     if (pendingSellRequest) {
                         return {
                             reply: fullText,
                             pendingSellRequest,
+                        };
+                    }
+                    if (pendingWorkshopAssignmentRequest) {
+                        return {
+                            reply: fullText,
+                            pendingWorkshopAssignmentRequest,
                         };
                     }
 
@@ -1237,6 +1390,87 @@ export async function chatWithCharacter(
             console.error("OpenRouter fallback error:", e);
             return {reply: "（似乎不想说话）"};
         }
+    }
+}
+
+export async function generateWorkshopWorkLog(input: {
+    characterName: string;
+    workshopName: string;
+    workshopEnvironment: string;
+    workshopWorkDescription: string;
+    day: number;
+}): Promise<string> {
+    const prompt = `你是酒馆经营游戏的叙事记录员。
+请生成一段“日终工作记录”，用于记载角色今天在工作间里的真实工作情况。
+
+第 ${input.day} 天
+角色：${input.characterName}
+工作间：${input.workshopName}
+环境：${input.workshopEnvironment || '未设置'}
+工作内容：${input.workshopWorkDescription || '未设置'}
+
+要求：
+1) 只写今天发生的事，不要编造跨天剧情。
+2) 细节具体，体现动作、环境变化、成果或问题。
+3) 用第三人称，40-120 字。
+4) 输出 JSON：{ "content": "..." }`;
+
+    try {
+        const result = await createStructuredCompletion<{ content: string }>({
+            schemaName: 'workshop_work_log',
+            schema: workshopWorkLogSchema,
+            prompt,
+            maxTokens: 500,
+            temperature: 0.6,
+        });
+        return (result.content || '').trim() || `${input.characterName} 在「${input.workshopName}」完成了今日工作，记录略。`;
+    } catch (error) {
+        console.error('Failed to generate workshop work log:', error);
+        return `${input.characterName} 在「${input.workshopName}」忙碌到夜深，按流程完成了当天工作。`;
+    }
+}
+
+export async function generateWorkshopInspection(input: {
+    workshopName: string;
+    workshopEnvironment: string;
+    workshopWorkDescription: string;
+    workers: string[];
+    recentLogs: string[];
+    day: number;
+}): Promise<string> {
+    const workersText = input.workers.length > 0 ? input.workers.join('、') : '暂无在岗成员';
+    const logsText = input.recentLogs.length > 0
+        ? input.recentLogs.map((log, index) => `${index + 1}. ${log}`).join('\n')
+        : '暂无历史记录。';
+    const prompt = `你是酒馆经营游戏的场景旁白。
+请生成“玩家检视工作间”时看到的当前细致描述。
+
+第 ${input.day} 天
+工作间：${input.workshopName}
+环境：${input.workshopEnvironment || '未设置'}
+主要工作：${input.workshopWorkDescription || '未设置'}
+在岗成员：${workersText}
+最近记录：
+${logsText}
+
+要求：
+1) 描述“现在眼前”的样子，不要跳到未来。
+2) 描写空间、光线、器材、声音/气味、人员动作与氛围。
+3) 用第二人称“你”或第三人称旁白均可，80-220 字。
+4) 输出 JSON：{ "content": "..." }`;
+
+    try {
+        const result = await createStructuredCompletion<{ content: string }>({
+            schemaName: 'workshop_inspection',
+            schema: workshopInspectionSchema,
+            prompt,
+            maxTokens: 700,
+            temperature: 0.7,
+        });
+        return (result.content || '').trim() || `你走近「${input.workshopName}」，这里一切井然有序。`;
+    } catch (error) {
+        console.error('Failed to generate workshop inspection:', error);
+        return `你走进「${input.workshopName}」，空气里混着劳动后的余温，台面与工具都保留着忙碌过的痕迹。`;
     }
 }
 

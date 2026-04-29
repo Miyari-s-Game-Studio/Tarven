@@ -4,6 +4,9 @@ import {
     CharacterPortraitMode,
     CharacterPortraitSet,
     CharacterTask,
+    TavernWorkshop,
+    WorkshopInspectionRecord,
+    WorkshopWorkLog,
     WorldConfig,
 } from '../../game/types';
 import {defaultCharacterAppearance, defaultWorldConfig} from './defaults';
@@ -39,13 +42,54 @@ function resolveCharacterPortraitUrl(portraitSet: CharacterPortraitSet, portrait
 export function normalizeWorldConfig(worldConfig?: Partial<WorldConfig> | null): WorldConfig {
     const rentPrice = Number(worldConfig?.rentPrice);
     const roomCapacity = Number(worldConfig?.roomCapacity);
+    const creationBaseCost = Number(worldConfig?.workshopEconomy?.creationBaseCost);
+    const creationCapacityFactor = Number(worldConfig?.workshopEconomy?.creationCapacityFactor);
+    const revenueWageFactor = Number(worldConfig?.workshopEconomy?.revenueWageFactor);
+    const revenueInvestmentFactor = Number(worldConfig?.workshopEconomy?.revenueInvestmentFactor);
 
     return {
         era: (worldConfig?.era || defaultWorldConfig.era).trim() || defaultWorldConfig.era,
         tavernDescription: (worldConfig?.tavernDescription || defaultWorldConfig.tavernDescription).trim() || defaultWorldConfig.tavernDescription,
         rentPrice: Number.isFinite(rentPrice) ? Math.max(0, Math.round(rentPrice)) : defaultWorldConfig.rentPrice,
         roomCapacity: Number.isFinite(roomCapacity) ? Math.max(1, Math.round(roomCapacity)) : defaultWorldConfig.roomCapacity,
+        workshopEconomy: {
+            creationBaseCost: Number.isFinite(creationBaseCost)
+                ? Math.max(0, Math.round(creationBaseCost))
+                : defaultWorldConfig.workshopEconomy.creationBaseCost,
+            creationCapacityFactor: Number.isFinite(creationCapacityFactor)
+                ? Math.max(0, Math.round(creationCapacityFactor))
+                : defaultWorldConfig.workshopEconomy.creationCapacityFactor,
+            revenueWageFactor: Number.isFinite(revenueWageFactor)
+                ? Math.max(0, Number(revenueWageFactor))
+                : defaultWorldConfig.workshopEconomy.revenueWageFactor,
+            revenueInvestmentFactor: Number.isFinite(revenueInvestmentFactor)
+                ? Math.max(0, Number(revenueInvestmentFactor))
+                : defaultWorldConfig.workshopEconomy.revenueInvestmentFactor,
+        },
     };
+}
+
+export function normalizeWorkshop(workshop: TavernWorkshop): TavernWorkshop {
+    const maxWorkers = Number(workshop.maxWorkers);
+    const dailyWage = Number(workshop.dailyWage);
+    const extraInvestment = Number(workshop.extraInvestment);
+    return {
+        ...workshop,
+        name: (workshop.name || '未命名工作间').trim() || '未命名工作间',
+        environmentDescription: (workshop.environmentDescription || '').trim(),
+        workDescription: (workshop.workDescription || '').trim(),
+        maxWorkers: Number.isFinite(maxWorkers) ? Math.max(1, Math.round(maxWorkers)) : 1,
+        dailyWage: Number.isFinite(dailyWage) ? Math.max(1, Math.round(dailyWage)) : 1,
+        extraInvestment: Number.isFinite(extraInvestment) ? Math.max(0, Math.round(extraInvestment)) : 0,
+        assignedCharacterIds: [...new Set((workshop.assignedCharacterIds || []).filter(Boolean))],
+        createdDay: Number.isFinite(Number(workshop.createdDay)) ? Math.max(1, Math.round(Number(workshop.createdDay))) : 1,
+    };
+}
+
+export function normalizeWorkshops(workshops: Record<string, TavernWorkshop>): Record<string, TavernWorkshop> {
+    return Object.fromEntries(
+        Object.entries(workshops || {}).map(([id, workshop]) => [id, normalizeWorkshop(workshop)])
+    );
 }
 
 export function normalizeCharacter(char: Character): Character {
@@ -109,6 +153,17 @@ export function normalizeCharacter(char: Character): Character {
 export function normalizeCharacters(characters: Record<string, Character>): Record<string, Character> {
     return Object.fromEntries(
         Object.entries(characters || {}).map(([id, char]) => [id, normalizeCharacter(char)])
+    );
+}
+
+export function normalizeWorkshopLogs(
+    logs: Record<string, WorkshopWorkLog[] | WorkshopInspectionRecord[]>
+): Record<string, WorkshopWorkLog[] | WorkshopInspectionRecord[]> {
+    return Object.fromEntries(
+        Object.entries(logs || {}).map(([workshopId, entries]) => {
+            const safeEntries = Array.isArray(entries) ? entries.filter(Boolean).map((entry) => ({...entry})) : [];
+            return [workshopId, safeEntries];
+        })
     );
 }
 

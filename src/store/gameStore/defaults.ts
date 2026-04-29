@@ -1,10 +1,38 @@
-import {CharacterAppearance, GameState, WorldConfig} from '../../game/types';
+import {CharacterAppearance, GameState, TavernWorkshop, WorldConfig} from '../../game/types';
+
+export function calcWorkshopCreationCost(workshop: Pick<TavernWorkshop, 'maxWorkers' | 'extraInvestment'>, worldConfig: WorldConfig): number {
+    return Math.max(
+        0,
+        Math.round(
+            worldConfig.workshopEconomy.creationBaseCost
+            + workshop.maxWorkers * worldConfig.workshopEconomy.creationCapacityFactor
+            + workshop.extraInvestment
+        )
+    );
+}
+
+export function calcWorkshopDailyIncome(workshop: Pick<TavernWorkshop, 'dailyWage' | 'extraInvestment' | 'assignedCharacterIds'>, worldConfig: WorldConfig): number {
+    const workerCount = workshop.assignedCharacterIds.length;
+    return Math.max(
+        0,
+        Math.round(
+            workerCount * workshop.dailyWage * worldConfig.workshopEconomy.revenueWageFactor
+            + workshop.extraInvestment * worldConfig.workshopEconomy.revenueInvestmentFactor
+        )
+    );
+}
 
 export const defaultWorldConfig: WorldConfig = {
     era: '剑与魔法仍与旧日遗迹并存的冒险时代，各地旅人与探索者会在酒馆交换情报、委托与传闻。',
     tavernDescription: '幻境酒馆位于冒险者往来频繁的街区，既是临时落脚处，也是疗伤、交易、交换情报与结识同伴的安全据点。',
     rentPrice: 5,
     roomCapacity: 4,
+    workshopEconomy: {
+        creationBaseCost: 80,
+        creationCapacityFactor: 35,
+        revenueWageFactor: 1.6,
+        revenueInvestmentFactor: 0.12,
+    },
 };
 
 export const defaultCharacterAppearance: CharacterAppearance = {
@@ -22,6 +50,7 @@ export const initialState: GameState = {
     gold: 0,
     tavernLevel: 1,
     worldConfig: defaultWorldConfig,
+    workshops: {},
     characters: {},
     monsters: {},
     items: {},
@@ -30,6 +59,8 @@ export const initialState: GameState = {
     inventory: {},
     chatHistory: {},
     chatArchives: {},
+    workshopLogs: {},
+    workshopInspections: {},
     replays: {},
     activeExploration: null,
     explorationHistory: [],

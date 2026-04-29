@@ -3,14 +3,28 @@ import { getTavernCapacityUpgradeCost, useGameStore } from '../../store/gameStor
 import { useUiStore } from '../../store/uiStore';
 import { motion, AnimatePresence } from 'motion/react';
 import { chatWithCharacter } from '../../services/aiService';
-import { ChatSellRequest } from '../../services/chatTypes';
+import { ChatSellRequest, ChatWorkshopAssignmentRequest } from '../../services/chatTypes';
 import { Heart, Send, X, Info, MessageCircle, BookOpen } from 'lucide-react';
 import { ReplayList } from '../ReplayList';
-import { Character, CharacterPortraitMode, ChatMessage, CharacterTask } from '../../game/types';
+import { Character, CharacterPortraitMode, ChatMessage, CharacterTask, TavernWorkshop } from '../../game/types';
 
 export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }) {
-  const { characters, statuses, items, gold, tavernLevel, worldConfig, updateCharacter, upgradeTavernCapacity, sellCharacterItemToPlayer, chatHistory, addChatMessage } = useGameStore();
-  const { showAlert, showConfirm, showSellRequest } = useUiStore();
+  const {
+    characters,
+    statuses,
+    items,
+    workshops,
+    gold,
+    tavernLevel,
+    worldConfig,
+    updateCharacter,
+    upgradeTavernCapacity,
+    sellCharacterItemToPlayer,
+    approveCharacterWorkshopAssignment,
+    chatHistory,
+    addChatMessage,
+  } = useGameStore();
+  const { showAlert, showConfirm, showSellRequest, showWorkshopAssignmentRequest } = useUiStore();
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [modalTab, setModalTab] = useState<'chat' | 'diary'>('chat');
   const [inputText, setInputText] = useState<string>('');
@@ -26,12 +40,14 @@ export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   const tavernCharacters = Object.values(characters).filter(c => c.isInTavern);
+  const workshopList = Object.values(workshops || {});
 
   const getTaskLabel = (task?: CharacterTask | null): string | null => {
     if (!task) return null;
     if (task.type === 'exploration') return '远征中';
     if (task.type === 'shopping') return '外出采购';
     if (task.type === 'partTimeJob') return '外出打工';
+    if (task.type === 'tavernJob') return '酒馆工作中';
     return '外出中';
   };
 
@@ -101,10 +117,45 @@ ${worldConfig.tavernDescription}
  老板当前持有金币：${state.gold}G。`;
   };
 
+  const getInterestedWorkshop = (character: Character): TavernWorkshop | null => {
+    const interestSource = `${character.description} ${character.appearance.appearance}`.toLowerCase();
+    return workshopList.find((workshop) => {
+      const vacancies = workshop.maxWorkers - workshop.assignedCharacterIds.length;
+      if (vacancies <= 0) return false;
+      const keywords = `${workshop.name} ${workshop.environmentDescription} ${workshop.workDescription}`.toLowerCase().split(/[\s,，。；;!！?？]+/).filter(Boolean);
+      return keywords.some((keyword) => keyword.length > 1 && interestSource.includes(keyword));
+    }) || null;
+  };
+
+  const buildWorkshopPrompt = (character: Character): string => {
+    const noMoney = (character.gold || 0) < rentPrice;
+    const interested = getInterestedWorkshop(character);
+    const openJobs = workshopList
+      .filter(workshop => workshop.assignedCharacterIds.length < workshop.maxWorkers)
+      .map(workshop => `- ${workshop.name}：${workshop.workDescription || '暂无描述'}（环境：${workshop.environmentDescription || '暂无描述'}，日薪 ${workshop.dailyWage}G，空缺 ${workshop.maxWorkers - workshop.assignedCharacterIds.length}）`)
+      .join('\n');
+
+    if (!openJobs) {
+      let noOpeningPrompt = '\n【工作岗位】当前酒馆还没有空缺岗位。';
+      if (noMoney || interested) {
+        noOpeningPrompt += '你仍然想争取一份工作，请主动向老板表达你的工作意愿。';
+      }
+      return noOpeningPrompt;
+    }
+
+    let prompt = `\n【工作岗位】\n当前可申请岗位：\n${openJobs}`;
+    if (noMoney) {
+      prompt += '\n你的金币不足以支付当日房租，请主动向老板表达想找一份工作。';
+    } else if (interested) {
+      prompt += `\n你对「${interested.name}」有兴趣，请在交流中主动向老板提出想尝试这份工作。`;
+    }
+    return prompt;
+  };
+
   const buildGreetingContext = (character: Character) => {
     const statusNames = character.statuses.map(sId => statuses[sId]?.name || sId).join(', ');
     const itemCount = Object.values(character.inventory || {}).reduce((a, b) => a + b, 0);
-    let context = `${buildBaseContext(character)}\n【当前情境】\n你察觉到玩家（老板）走近了你。这是你们此时的第一次对话，你需要主动开口跟老板打招呼。`;
+    let context = `${buildBaseContext(character)}${buildWorkshopPrompt(character)}\n【当前情境】\n你察觉到玩家（老板）走近了你。这是你们此时的第一次对话，你需要主动开口跟老板打招呼。`;
 
     if (statusNames) {
       context += `\n你当前身上有这些状态：${statusNames}。请优先以这些状态给你带来的感受作为开场白的内容（例如受了伤就在抱怨，或者祈求老板为你提供清除异常状态的服务）。`;
@@ -121,10 +172,11 @@ ${worldConfig.tavernDescription}
     const isWiped = character.statuses.includes('status_wiped_out');
     const statusNames = character.statuses.map(sId => statuses[sId]?.name || sId).join(', ');
 
-    return `${buildBaseContext(character)}\n【当前情境】\n${isWiped
+    return `${buildBaseContext(character)}${buildWorkshopPrompt(character)}\n【当前情境】\n${isWiped
       ? `你在探索中战败受了伤，刚刚回到酒馆，正在休息。老板（我）走过去关心你。因为你身上带有负面效果：" ${statusNames} "，请在对话中体现这些状态对你的影响，并可能寻求老板的治疗。`
       : `在安静的酒馆里，你跟老板（我）聊天。${statusNames ? `你现在身上有这些状态效果：${statusNames}。请在对话中体现这些状态对你的影响。` : ''}`}`;
   };
+
 
   const buildSaleDecisionMessage = (
     request: ChatSellRequest,
@@ -148,6 +200,21 @@ ${worldConfig.tavernDescription}
     return `这笔交易我拒绝了。我不会按 ${request.expectedPrice}G 收购你的「${request.itemName}」${quantityText}。`;
   };
 
+  const buildWorkshopDecisionMessage = (
+    request: ChatWorkshopAssignmentRequest,
+    accepted: boolean,
+    outcomeMessage?: string,
+    completed: boolean = accepted,
+  ) => {
+    if (accepted) {
+      if (!completed) {
+        return `我本来想同意你去「${request.workshopName}」工作，但安排失败了：${outcomeMessage || '出现了意外。'}`;
+      }
+      return outcomeMessage || `我同意你进入「${request.workshopName}」工作，今天就开始上岗。`;
+    }
+    return `你的岗位申请我暂时拒绝了，今天先不安排你去「${request.workshopName}」。`;
+  };
+
   const runAssistantTurn = async (
     charId: string,
     userMessage: string,
@@ -168,27 +235,50 @@ ${worldConfig.tavernDescription}
     }
     setStreamingText('');
 
-    if (!result.pendingSellRequest) {
+    if (!result.pendingSellRequest && !result.pendingWorkshopAssignmentRequest) {
       return;
     }
 
-    const pendingRequest = result.pendingSellRequest;
-    const accepted = await showSellRequest(pendingRequest, `${pendingRequest.characterName} 的交易请求`);
+    if (result.pendingSellRequest) {
+      const pendingRequest = result.pendingSellRequest;
+      const accepted = await showSellRequest(pendingRequest, `${pendingRequest.characterName} 的交易请求`);
 
-    let decisionMessage = buildSaleDecisionMessage(pendingRequest, false);
-    if (accepted) {
-      const saleResult = sellCharacterItemToPlayer({
-        characterId: pendingRequest.characterId,
-        itemId: pendingRequest.itemId,
-        quantity: pendingRequest.quantity,
-        price: pendingRequest.expectedPrice,
-      });
+      let decisionMessage = buildSaleDecisionMessage(pendingRequest, false);
+      if (accepted) {
+        const saleResult = sellCharacterItemToPlayer({
+          characterId: pendingRequest.characterId,
+          itemId: pendingRequest.itemId,
+          quantity: pendingRequest.quantity,
+          price: pendingRequest.expectedPrice,
+        });
 
-      if (!saleResult.success) {
-        await showAlert(saleResult.message, '交易失败');
+        if (!saleResult.success) {
+          await showAlert(saleResult.message, '交易失败');
+        }
+
+        decisionMessage = buildSaleDecisionMessage(pendingRequest, true, saleResult.message, saleResult.success);
       }
 
-      decisionMessage = buildSaleDecisionMessage(pendingRequest, true, saleResult.message, saleResult.success);
+      const followUpHistory = useGameStore.getState().chatHistory[charId] || [];
+      addChatMessage(charId, { role: 'user', content: decisionMessage, timestamp: Date.now() });
+
+      const refreshedCharacter = useGameStore.getState().characters[charId];
+      if (!refreshedCharacter) return;
+
+      await runAssistantTurn(charId, decisionMessage, followUpHistory, buildConversationContext(refreshedCharacter));
+      return;
+    }
+
+    const pendingRequest = result.pendingWorkshopAssignmentRequest as ChatWorkshopAssignmentRequest;
+    const accepted = await showWorkshopAssignmentRequest(pendingRequest, `${pendingRequest.characterName} 的岗位申请`);
+
+    let decisionMessage = buildWorkshopDecisionMessage(pendingRequest, false);
+    if (accepted) {
+      const assignmentResult = approveCharacterWorkshopAssignment(pendingRequest.characterId, pendingRequest.workshopId);
+      if (!assignmentResult.success) {
+        await showAlert(assignmentResult.message, '入岗失败');
+      }
+      decisionMessage = buildWorkshopDecisionMessage(pendingRequest, true, assignmentResult.message, assignmentResult.success);
     }
 
     const followUpHistory = useGameStore.getState().chatHistory[charId] || [];

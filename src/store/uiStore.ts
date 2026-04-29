@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ChatSellRequest } from '../services/chatTypes';
+import { ChatSellRequest, ChatWorkshopAssignmentRequest } from '../services/chatTypes';
 
 interface AlertModalOptions {
   title?: string;
@@ -24,13 +24,22 @@ interface SellRequestModalOptions {
   onCancel?: () => void;
 }
 
-type ModalOptions = AlertModalOptions | ConfirmModalOptions | SellRequestModalOptions;
+interface WorkshopAssignmentRequestModalOptions {
+  title?: string;
+  type: 'workshop-assignment-request';
+  request: ChatWorkshopAssignmentRequest;
+  onConfirm?: () => void;
+  onCancel?: () => void;
+}
+
+type ModalOptions = AlertModalOptions | ConfirmModalOptions | SellRequestModalOptions | WorkshopAssignmentRequestModalOptions;
 
 interface UiState {
   modal: ModalOptions | null;
   showAlert: (message: string, title?: string) => Promise<void>;
   showConfirm: (message: string, title?: string) => Promise<boolean>;
   showSellRequest: (request: ChatSellRequest, title?: string) => Promise<boolean>;
+  showWorkshopAssignmentRequest: (request: ChatWorkshopAssignmentRequest, title?: string) => Promise<boolean>;
   closeModal: () => void;
 }
 
@@ -72,6 +81,23 @@ export const useUiStore = create<UiState>((set, get) => ({
         type: 'sell-request',
         request,
         title: title || '交易请求',
+        onConfirm: () => {
+          get().closeModal();
+          resolve(true);
+        },
+        onCancel: () => {
+          get().closeModal();
+          resolve(false);
+        }
+      }
+    });
+  }),
+  showWorkshopAssignmentRequest: (request, title) => new Promise((resolve) => {
+    set({
+      modal: {
+        type: 'workshop-assignment-request',
+        request,
+        title: title || '岗位申请',
         onConfirm: () => {
           get().closeModal();
           resolve(true);

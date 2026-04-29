@@ -3,6 +3,7 @@ import React, { ReactNode, useState } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { useUiStore } from '../store/uiStore';
 import { archiveCharacterChats } from '../services/chatArchiveService';
+import { generateWorkshopWorkLog } from '../services/aiService';
 import { WorldConfigModal } from './WorldConfigModal';
 
 interface MobileLayoutProps {
@@ -13,7 +14,7 @@ interface MobileLayoutProps {
 }
 
 export function MobileLayout({ children, tabs, activeTab, onTabChange }: MobileLayoutProps) {
-  const { gold, currentDay, advanceDay, characters, chatHistory, clearChatHistory, addChatArchive, worldConfig } = useGameStore();
+  const { gold, currentDay, advanceDay, characters, chatHistory, clearChatHistory, addChatArchive, addWorkshopLog, worldConfig } = useGameStore();
   const { showConfirm, showAlert } = useUiStore();
   const [isEndingDay, setIsEndingDay] = useState(false);
   const [isWorldConfigOpen, setIsWorldConfigOpen] = useState(false);
@@ -46,6 +47,33 @@ export function MobileLayout({ children, tabs, activeTab, onTabChange }: MobileL
       const result = await advanceDay();
       const updatedStore = useGameStore.getState();
       const updatedCharacters = updatedStore.characters;
+      const updatedWorkshops = updatedStore.workshops;
+      const settledDay = Math.max(1, updatedStore.currentDay - 1);
+
+      for (const workshop of Object.values(updatedWorkshops)) {
+        for (const charId of workshop.assignedCharacterIds) {
+          const character = updatedCharacters[charId];
+          if (!character) continue;
+          const content = await generateWorkshopWorkLog({
+            characterName: character.name,
+            workshopName: workshop.name,
+            workshopEnvironment: workshop.environmentDescription,
+            workshopWorkDescription: workshop.workDescription,
+            day: settledDay,
+          });
+          addWorkshopLog(workshop.id, {
+            id: `worklog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            workshopId: workshop.id,
+            workshopName: workshop.name,
+            characterId: charId,
+            characterName: character.name,
+            day: settledDay,
+            content,
+            timestamp: Date.now(),
+          });
+        }
+      }
+
       const updatedRoomCapacity = updatedStore.worldConfig.roomCapacity;
       const updatedResidentCount = Object.values(updatedCharacters).filter(char => char.isInTavern && !char.activeTask).length;
       const arrivingResidents = result.tavernCharacterIds

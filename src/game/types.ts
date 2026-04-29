@@ -145,6 +145,46 @@ export interface WorldConfig {
   tavernDescription: string;
   rentPrice: number;
   roomCapacity: number;
+  workshopEconomy: WorkshopEconomyConfig;
+}
+
+export interface WorkshopEconomyConfig {
+  creationBaseCost: number;
+  creationCapacityFactor: number;
+  revenueWageFactor: number;
+  revenueInvestmentFactor: number;
+}
+
+export interface TavernWorkshop {
+  id: string;
+  name: string;
+  environmentDescription: string;
+  workDescription: string;
+  maxWorkers: number;
+  dailyWage: number;
+  extraInvestment: number;
+  assignedCharacterIds: string[];
+  createdDay: number;
+}
+
+export interface WorkshopWorkLog {
+  id: string;
+  workshopId: string;
+  workshopName: string;
+  characterId: string;
+  characterName: string;
+  day: number;
+  content: string;
+  timestamp: number;
+}
+
+export interface WorkshopInspectionRecord {
+  id: string;
+  workshopId: string;
+  workshopName: string;
+  day: number;
+  content: string;
+  timestamp: number;
 }
 
 export interface GameState {
@@ -152,6 +192,7 @@ export interface GameState {
   gold: number;
   tavernLevel: number;
   worldConfig: WorldConfig;
+  workshops: Record<string, TavernWorkshop>;
   characters: Record<string, Character>;
   monsters: Record<string, Monster>;
   items: Record<string, Item>;
@@ -160,6 +201,8 @@ export interface GameState {
   inventory: Record<string, number>; // item ID -> count
   chatHistory: Record<string, ChatMessage[]>; // char ID -> history
   chatArchives?: Record<string, ChatArchive[]>; // char ID -> archives
+  workshopLogs: Record<string, WorkshopWorkLog[]>; // workshop ID -> logs
+  workshopInspections: Record<string, WorkshopInspectionRecord[]>; // workshop ID -> inspections
   replays: Record<string, Replay>;
   activeExploration: ExplorationState | null;
   explorationHistory: PastExploration[];
