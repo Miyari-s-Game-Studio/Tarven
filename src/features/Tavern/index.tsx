@@ -413,18 +413,6 @@ ${worldConfig.tavernDescription}
           <h1 className="text-xl font-bold text-[#4A3B28]">酒馆大厅</h1>
         </div>
         <div className="flex items-center gap-2">
-          <div className="bg-black/5 px-3 py-1.5 rounded-full flex items-center gap-2 border border-[#DCCBB5] text-xs font-bold text-[#5A5A40]">
-            <span>🛏️</span>
-            <span>{occupiedRooms}/{roomCapacity}</span>
-          </div>
-          <div className="bg-black/5 px-3 py-1.5 rounded-full flex items-center gap-2 border border-[#DCCBB5] text-xs font-bold text-[#5A5A40]">
-            <span>🏠</span>
-            <span>{rentPrice}G/天</span>
-          </div>
-          <div className="bg-black/5 px-4 py-1.5 rounded-full flex items-center gap-2 border border-[#DCCBB5]">
-            <span className="text-sm">💰</span>
-            <span className="font-bold text-[#4A3B28]">{gold}</span>
-          </div>
           <button
             type="button"
             onClick={handleUpgradeRooms}

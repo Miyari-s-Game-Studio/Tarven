@@ -5,8 +5,10 @@ import {
     ExplorationState,
     GameState,
     Item,
+    LibraryPayload,
     Monster,
     Replay,
+    SaveSlot,
     Skill,
     StatusEffect,
     WorkshopInspectionRecord,
@@ -33,11 +35,74 @@ import {idbStorage} from './gameStore/storage';
 import {createWorkshopActions, WorkshopActions} from './gameStore/workshopActions';
 
 const dayAdvanceOrchestrator = new DayAdvanceOrchestrator();
+const DEFAULT_SAVE_SLOT_ID = 'slot_1';
+
+function normalizeGameState(candidate?: Partial<GameState> | null): GameState {
+    const currentDay = Number(candidate?.currentDay);
+    const gold = Number(candidate?.gold);
+    const tavernLevel = Number(candidate?.tavernLevel);
+
+    return {
+        currentDay: Number.isFinite(currentDay) ? Math.max(1, Math.round(currentDay)) : initialState.currentDay,
+        gold: Number.isFinite(gold) ? Math.max(0, Math.round(gold)) : initialState.gold,
+        tavernLevel: Number.isFinite(tavernLevel) ? Math.max(1, Math.round(tavernLevel)) : initialState.tavernLevel,
+        worldConfig: normalizeWorldConfig(candidate?.worldConfig || initialState.worldConfig),
+        workshops: normalizeWorkshops((candidate?.workshops || {}) as GameState['workshops']),
+        characters: normalizeCharacters((candidate?.characters || {}) as GameState['characters']),
+        monsters: {...(candidate?.monsters || {})},
+        items: {...(candidate?.items || {})},
+        statuses: {...(candidate?.statuses || {})},
+        skills: {...(candidate?.skills || {})},
+        inventory: {...(candidate?.inventory || {})},
+        chatHistory: {...(candidate?.chatHistory || {})},
+        chatArchives: {...(candidate?.chatArchives || {})},
+        workshopLogs: normalizeWorkshopLogs(candidate?.workshopLogs || initialState.workshopLogs) as Record<string, WorkshopWorkLog[]>,
+        workshopInspections: normalizeWorkshopLogs(candidate?.workshopInspections || initialState.workshopInspections) as Record<string, WorkshopInspectionRecord[]>,
+        replays: {...(candidate?.replays || {})},
+        activeExploration: candidate?.activeExploration
+            ? {
+                ...candidate.activeExploration,
+                team: [...(candidate.activeExploration.team || [])],
+                log: [...(candidate.activeExploration.log || [])],
+            }
+            : null,
+        explorationHistory: Array.isArray(candidate?.explorationHistory)
+            ? candidate!.explorationHistory.map((entry) => ({
+                ...entry,
+                team: [...(entry.team || [])],
+                log: [...(entry.log || [])],
+            }))
+            : [],
+    };
+}
+
+function createSaveSlot(id: string, name: string, data: GameState, timestamp: number): SaveSlot {
+    return {
+        id,
+        name: name.trim() || '未命名存档',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        data: normalizeGameState(data),
+    };
+}
+
+function getDefaultSaveSlotName(count: number): string {
+    return `存档 ${count}`;
+}
 
 export {calcWorkshopCreationCost, calcWorkshopDailyIncome, defaultCharacterAppearance, defaultWorldConfig, getTavernCapacityUpgradeCost};
 export type {DayAdvanceResult};
 
 export interface GameStore extends GameState, WorkshopActions {
+    activeSaveSlotId: string;
+    saveSlots: Record<string, SaveSlot>;
+    createSaveSlot: (name?: string) => string;
+    switchSaveSlot: (slotId: string) => boolean;
+    renameSaveSlot: (slotId: string, name: string) => boolean;
+    deleteSaveSlot: (slotId: string) => boolean;
+    duplicateSaveSlot: (slotId: string, name?: string) => string | null;
+    exportCurrentLibrary: () => string;
+    importLibraryToCurrentSave: (payloadText: string) => {success: boolean; message: string};
     addGold: (amount: number) => void;
     updateWorldConfig: (updates: Partial<WorldConfig>) => void;
     upgradeTavernCapacity: () => boolean;
@@ -79,6 +144,216 @@ export const useGameStore = create<GameStore>()(
     persist(
         (set, get) => ({
             ...initialState,
+            activeSaveSlotId: DEFAULT_SAVE_SLOT_ID,
+            saveSlots: {
+                [DEFAULT_SAVE_SLOT_ID]: createSaveSlot(DEFAULT_SAVE_SLOT_ID, getDefaultSaveSlotName(1), initialState, Date.now()),
+            },
+
+            createSaveSlot: (name) => {
+                const state = get();
+                const now = Date.now();
+                const slotId = `slot_${now}_${Math.random().toString(36).slice(2, 8)}`;
+                const slotName = (name || '').trim() || getDefaultSaveSlotName(Object.keys(state.saveSlots).length + 1);
+                const currentSlot = state.saveSlots[state.activeSaveSlotId];
+                const normalizedCurrentState = normalizeGameState(state);
+
+                const nextSlots: Record<string, SaveSlot> = {
+                    ...state.saveSlots,
+                    [state.activeSaveSlotId]: {
+                        ...(currentSlot || createSaveSlot(state.activeSaveSlotId, getDefaultSaveSlotName(1), normalizedCurrentState, now)),
+                        updatedAt: now,
+                        data: normalizedCurrentState,
+                    },
+                };
+
+                const newSlot = createSaveSlot(slotId, slotName, initialState, now);
+                nextSlots[slotId] = newSlot;
+
+                set({
+                    ...newSlot.data,
+                    activeSaveSlotId: slotId,
+                    saveSlots: nextSlots,
+                });
+
+                return slotId;
+            },
+
+            switchSaveSlot: (slotId) => {
+                const state = get();
+                if (slotId === state.activeSaveSlotId) return true;
+                const targetSlot = state.saveSlots[slotId];
+                if (!targetSlot) return false;
+
+                const now = Date.now();
+                const normalizedCurrentState = normalizeGameState(state);
+                const currentSlot = state.saveSlots[state.activeSaveSlotId];
+                const nextSlots = {
+                    ...state.saveSlots,
+                    [state.activeSaveSlotId]: {
+                        ...(currentSlot || createSaveSlot(state.activeSaveSlotId, getDefaultSaveSlotName(1), normalizedCurrentState, now)),
+                        updatedAt: now,
+                        data: normalizedCurrentState,
+                    },
+                };
+
+                set({
+                    ...normalizeGameState(targetSlot.data),
+                    activeSaveSlotId: slotId,
+                    saveSlots: nextSlots,
+                });
+
+                return true;
+            },
+
+            renameSaveSlot: (slotId, name) => {
+                const normalizedName = name.trim();
+                if (!normalizedName) return false;
+
+                const state = get();
+                const target = state.saveSlots[slotId];
+                if (!target) return false;
+
+                set({
+                    saveSlots: {
+                        ...state.saveSlots,
+                        [slotId]: {
+                            ...target,
+                            name: normalizedName,
+                        },
+                    },
+                });
+
+                return true;
+            },
+
+            deleteSaveSlot: (slotId) => {
+                const state = get();
+                const slotIds = Object.keys(state.saveSlots);
+                if (!state.saveSlots[slotId] || slotIds.length <= 1) return false;
+
+                const now = Date.now();
+                const nextSlots = {...state.saveSlots};
+                const activeSlotId = state.activeSaveSlotId;
+
+                if (slotId !== activeSlotId) {
+                    const normalizedCurrentState = normalizeGameState(state);
+                    const activeSlot = nextSlots[activeSlotId];
+                    nextSlots[activeSlotId] = {
+                        ...(activeSlot || createSaveSlot(activeSlotId, getDefaultSaveSlotName(1), normalizedCurrentState, now)),
+                        updatedAt: now,
+                        data: normalizedCurrentState,
+                    };
+                }
+
+                delete nextSlots[slotId];
+
+                if (slotId !== activeSlotId) {
+                    set({saveSlots: nextSlots});
+                    return true;
+                }
+
+                const fallbackSlotId = Object.keys(nextSlots)[0];
+                const fallbackSlot = nextSlots[fallbackSlotId];
+                set({
+                    ...normalizeGameState(fallbackSlot.data),
+                    activeSaveSlotId: fallbackSlotId,
+                    saveSlots: nextSlots,
+                });
+                return true;
+            },
+
+            duplicateSaveSlot: (slotId, name) => {
+                const state = get();
+                const source = state.saveSlots[slotId];
+                if (!source) return null;
+
+                const now = Date.now();
+                const newId = `slot_${now}_${Math.random().toString(36).slice(2, 8)}`;
+                const newName = (name || '').trim() || `${source.name} 副本`;
+                const sourceData = slotId === state.activeSaveSlotId
+                    ? normalizeGameState(state)
+                    : normalizeGameState(source.data);
+
+                set({
+                    saveSlots: {
+                        ...state.saveSlots,
+                        [newId]: {
+                            id: newId,
+                            name: newName,
+                            createdAt: now,
+                            updatedAt: now,
+                            data: sourceData,
+                        },
+                    },
+                });
+
+                return newId;
+            },
+
+            exportCurrentLibrary: () => {
+                const state = get();
+                const slot = state.saveSlots[state.activeSaveSlotId];
+                const payload: LibraryPayload = {
+                    version: 1,
+                    exportedAt: Date.now(),
+                    saveSlotId: state.activeSaveSlotId,
+                    saveSlotName: slot?.name || '当前存档',
+                    characters: state.characters,
+                    monsters: state.monsters,
+                    items: state.items,
+                    statuses: state.statuses,
+                };
+                return JSON.stringify(payload, null, 2);
+            },
+
+            importLibraryToCurrentSave: (payloadText) => {
+                try {
+                    const parsed = JSON.parse(payloadText) as Partial<LibraryPayload>;
+                    if (parsed.version !== 1) {
+                        return {success: false, message: '导入失败：仅支持 version=1 的图鉴文件。'};
+                    }
+
+                    const characters = normalizeCharacters((parsed.characters && typeof parsed.characters === 'object' ? parsed.characters : {}) as Record<string, Character>);
+                    const monsters = {...((parsed.monsters && typeof parsed.monsters === 'object' ? parsed.monsters : {}) as Record<string, Monster>)};
+                    const items = {...((parsed.items && typeof parsed.items === 'object' ? parsed.items : {}) as Record<string, Item>)};
+                    const statuses = {...((parsed.statuses && typeof parsed.statuses === 'object' ? parsed.statuses : {}) as Record<string, StatusEffect>)};
+
+                    set((state) => {
+                        const now = Date.now();
+                        const activeSlotId = state.activeSaveSlotId;
+                        const activeSlot = state.saveSlots[activeSlotId];
+                        const nextStateCandidate = {
+                            ...state,
+                            characters,
+                            monsters,
+                            items,
+                            statuses,
+                        };
+
+                        return {
+                            characters,
+                            monsters,
+                            items,
+                            statuses,
+                            saveSlots: {
+                                ...state.saveSlots,
+                                [activeSlotId]: {
+                                    ...(activeSlot || createSaveSlot(activeSlotId, getDefaultSaveSlotName(1), normalizeGameState(nextStateCandidate), now)),
+                                    updatedAt: now,
+                                    data: normalizeGameState(nextStateCandidate),
+                                },
+                            },
+                        };
+                    });
+
+                    return {
+                        success: true,
+                        message: `导入成功：角色 ${Object.keys(characters).length}，怪物 ${Object.keys(monsters).length}，状态 ${Object.keys(statuses).length}，物品 ${Object.keys(items).length}。`,
+                    };
+                } catch {
+                    return {success: false, message: '导入失败：JSON 格式不正确。'};
+                }
+            },
 
             addGold: (amount) => set((state) => ({gold: state.gold + amount})),
 
@@ -345,22 +620,77 @@ export const useGameStore = create<GameStore>()(
                 return state;
             }),
 
-            resetAll: () => set(initialState),
+            resetAll: () => set((state) => {
+                const now = Date.now();
+                const activeSlotId = state.activeSaveSlotId;
+                const activeSlot = state.saveSlots[activeSlotId];
+                const normalizedInitialState = normalizeGameState(initialState);
+
+                return {
+                    ...normalizedInitialState,
+                    saveSlots: {
+                        ...state.saveSlots,
+                        [activeSlotId]: {
+                            ...(activeSlot || createSaveSlot(activeSlotId, getDefaultSaveSlotName(1), normalizedInitialState, now)),
+                            updatedAt: now,
+                            data: normalizedInitialState,
+                        },
+                    },
+                };
+            }),
         }),
         {
             name: 'tavern-game-storage',
             storage: createJSONStorage(() => idbStorage),
             merge: (persistedState, currentState) => {
                 const typedPersistedState = (persistedState as Partial<GameStore>) || {};
+                const legacyGameState = normalizeGameState(typedPersistedState);
+                const rawPersistedSlots = (typedPersistedState.saveSlots && typeof typedPersistedState.saveSlots === 'object')
+                    ? typedPersistedState.saveSlots
+                    : null;
+
+                const normalizedPersistedSlots: Record<string, SaveSlot> = rawPersistedSlots
+                    ? Object.entries(rawPersistedSlots).reduce<Record<string, SaveSlot>>((acc, [slotId, rawSlot]) => {
+                        if (!rawSlot || typeof rawSlot !== 'object') return acc;
+                        const createdAt = Number(rawSlot.createdAt);
+                        const updatedAt = Number(rawSlot.updatedAt);
+                        acc[slotId] = {
+                            id: rawSlot.id || slotId,
+                            name: (rawSlot.name || getDefaultSaveSlotName(Object.keys(acc).length + 1)).trim(),
+                            createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+                            updatedAt: Number.isFinite(updatedAt) ? updatedAt : Date.now(),
+                            data: normalizeGameState(rawSlot.data),
+                        };
+                        return acc;
+                    }, {})
+                    : {};
+
+                const resolvedSlots = Object.keys(normalizedPersistedSlots).length > 0
+                    ? normalizedPersistedSlots
+                    : {
+                        [DEFAULT_SAVE_SLOT_ID]: createSaveSlot(
+                            DEFAULT_SAVE_SLOT_ID,
+                            getDefaultSaveSlotName(1),
+                            legacyGameState,
+                            Date.now()
+                        ),
+                    };
+
+                const resolvedActiveSlotId = (typedPersistedState.activeSaveSlotId && resolvedSlots[typedPersistedState.activeSaveSlotId])
+                    ? typedPersistedState.activeSaveSlotId
+                    : Object.keys(resolvedSlots)[0];
+                // Persist writes the current active game fields at root level; keep active slot aligned with that latest snapshot.
+                resolvedSlots[resolvedActiveSlotId] = {
+                    ...(resolvedSlots[resolvedActiveSlotId] || createSaveSlot(resolvedActiveSlotId, getDefaultSaveSlotName(1), legacyGameState, Date.now())),
+                    data: legacyGameState,
+                };
+                const activeSlotData = normalizeGameState(resolvedSlots[resolvedActiveSlotId]?.data || legacyGameState);
 
                 return {
                     ...currentState,
-                    ...typedPersistedState,
-                    worldConfig: normalizeWorldConfig(typedPersistedState.worldConfig || currentState.worldConfig),
-                    workshops: normalizeWorkshops(typedPersistedState.workshops || currentState.workshops),
-                    characters: normalizeCharacters(typedPersistedState.characters || currentState.characters),
-                    workshopLogs: normalizeWorkshopLogs(typedPersistedState.workshopLogs || currentState.workshopLogs) as Record<string, WorkshopWorkLog[]>,
-                    workshopInspections: normalizeWorkshopLogs(typedPersistedState.workshopInspections || currentState.workshopInspections) as Record<string, WorkshopInspectionRecord[]>,
+                    ...activeSlotData,
+                    activeSaveSlotId: resolvedActiveSlotId,
+                    saveSlots: resolvedSlots,
                 };
             },
         }

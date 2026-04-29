@@ -208,6 +208,25 @@ export interface GameState {
   explorationHistory: PastExploration[];
 }
 
+export interface SaveSlot {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  data: GameState;
+}
+
+export interface LibraryPayload {
+  version: 1;
+  exportedAt: number;
+  saveSlotId: string;
+  saveSlotName: string;
+  characters: Record<string, Character>;
+  monsters: Record<string, Monster>;
+  items: Record<string, Item>;
+  statuses: Record<string, StatusEffect>;
+}
+
 export interface ExplorationState {
   team: string[]; // character IDs
   daysRequired: number;

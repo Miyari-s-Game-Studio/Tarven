@@ -122,7 +122,7 @@ export function MobileLayout({ children, tabs, activeTab, onTabChange }: MobileL
             type="button"
             onClick={() => setIsWorldConfigOpen(true)}
             className="w-8 h-8 bg-[#8B7E66] rounded-full flex items-center justify-center border-2 border-white/20 transition-colors hover:bg-[#9B8C72]"
-            title="编辑世界观与酒馆设定"
+            title="打开设置"
           >
             <span className="text-sm shadow-sm">🍷</span>
           </button>
