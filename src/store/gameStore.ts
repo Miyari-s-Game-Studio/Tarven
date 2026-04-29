@@ -64,6 +64,7 @@ export interface GameStore extends GameState, WorkshopActions {
         timestamp: number
     }) => void;
     clearChatHistory: (charId: string) => void;
+    deleteChatMessage: (charId: string, messageIndex: number) => void;
     addChatArchive: (charId: string, archive: { title: string; content: string; timestamp: number }) => void;
     addReplay: (replay: Replay) => void;
     addWorkshopLog: (workshopId: string, entry: WorkshopWorkLog) => void;
@@ -258,6 +259,20 @@ export const useGameStore = create<GameStore>()(
                     [charId]: [],
                 },
             })),
+
+            deleteChatMessage: (charId, messageIndex) => set((state) => {
+                const history = state.chatHistory[charId] || [];
+                if (messageIndex < 0 || messageIndex >= history.length) {
+                    return state;
+                }
+
+                return {
+                    chatHistory: {
+                        ...state.chatHistory,
+                        [charId]: history.filter((_, idx) => idx !== messageIndex),
+                    },
+                };
+            }),
 
             addChatArchive: (charId, archive) => set((state) => {
                 const archives = state.chatArchives?.[charId] || [];

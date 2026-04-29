@@ -4,7 +4,7 @@ import { useUiStore } from '../../store/uiStore';
 import { motion, AnimatePresence } from 'motion/react';
 import { chatWithCharacter } from '../../services/aiService';
 import { ChatSellRequest, ChatWorkshopAssignmentRequest } from '../../services/chatTypes';
-import { Heart, Send, X, Info, MessageCircle, BookOpen } from 'lucide-react';
+import { Heart, Send, X, Info, MessageCircle, BookOpen, Trash2, Square } from 'lucide-react';
 import { ReplayList } from '../ReplayList';
 import { Character, CharacterPortraitMode, ChatMessage, CharacterTask, TavernWorkshop } from '../../game/types';
 
@@ -23,6 +23,7 @@ export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }
     approveCharacterWorkshopAssignment,
     chatHistory,
     addChatMessage,
+    deleteChatMessage,
   } = useGameStore();
   const { showAlert, showConfirm, showSellRequest, showWorkshopAssignmentRequest } = useUiStore();
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
@@ -31,7 +32,9 @@ export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }
   const [isLoading, setIsLoading] = useState(false);
   const [streamingText, setStreamingText] = useState<string>('');
   const [showStatusInfo, setShowStatusInfo] = useState<{name: string, desc: string} | null>(null);
+  const [activeDeleteMessageKey, setActiveDeleteMessageKey] = useState<string | null>(null);
   const hasTriggeredGreetingFor = useRef<Record<string, boolean>>({});
+  const activeAbortControllerRef = useRef<AbortController | null>(null);
   const rentPrice = worldConfig.rentPrice;
   const roomCapacity = worldConfig.roomCapacity;
   const occupiedRooms = Object.values(characters).filter(c => c.isInTavern && !c.activeTask).length;
@@ -50,6 +53,10 @@ export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }
     if (task.type === 'tavernJob') return '酒馆工作中';
     return '外出中';
   };
+
+  const isChatAbortError = (error: unknown): boolean => (error as Error)?.message === 'CHAT_ABORTED';
+
+  const getMessageUiKey = (message: ChatMessage, idx: number): string => `${message.role}-${message.timestamp}-${idx}`;
 
   const resolvePortraitUrlByMode = (character: Character, mode: CharacterPortraitMode): string => {
     const set = character.portraitSet;
@@ -220,15 +227,24 @@ ${worldConfig.tavernDescription}
     userMessage: string,
     history: ChatMessage[],
     context: string,
+    abortSignal?: AbortSignal,
   ) => {
     const currentCharacter = useGameStore.getState().characters[charId];
     if (!currentCharacter) return;
+
+    if (abortSignal?.aborted) {
+      throw new Error('CHAT_ABORTED');
+    }
 
     setStreamingText('');
 
     const result = await chatWithCharacter(currentCharacter, userMessage, history, context, (chunk) => {
       setStreamingText(prev => prev + chunk);
-    });
+    }, abortSignal);
+
+    if (abortSignal?.aborted) {
+      throw new Error('CHAT_ABORTED');
+    }
 
     if (result.reply.trim()) {
       addChatMessage(charId, { role: 'assistant', content: result.reply, timestamp: Date.now() });
@@ -265,7 +281,7 @@ ${worldConfig.tavernDescription}
       const refreshedCharacter = useGameStore.getState().characters[charId];
       if (!refreshedCharacter) return;
 
-      await runAssistantTurn(charId, decisionMessage, followUpHistory, buildConversationContext(refreshedCharacter));
+      await runAssistantTurn(charId, decisionMessage, followUpHistory, buildConversationContext(refreshedCharacter), abortSignal);
       return;
     }
 
@@ -287,7 +303,7 @@ ${worldConfig.tavernDescription}
     const refreshedCharacter = useGameStore.getState().characters[charId];
     if (!refreshedCharacter) return;
 
-    await runAssistantTurn(charId, decisionMessage, followUpHistory, buildConversationContext(refreshedCharacter));
+    await runAssistantTurn(charId, decisionMessage, followUpHistory, buildConversationContext(refreshedCharacter), abortSignal);
   };
 
   const handleUpgradeRooms = async () => {
@@ -308,16 +324,33 @@ ${worldConfig.tavernDescription}
   const triggerGreeting = async (charId: string) => {
     const char = characters[charId];
     if (!char) return;
+    const controller = new AbortController();
+    activeAbortControllerRef.current = controller;
     setIsLoading(true);
+    setActiveDeleteMessageKey(null);
 
     try {
-        await runAssistantTurn(charId, "（靠近她）", [], buildGreetingContext(char));
+        await runAssistantTurn(charId, "（靠近她）", [], buildGreetingContext(char), controller.signal);
     } catch (e) {
+        if (isChatAbortError(e)) {
+          return;
+        }
         console.error(e);
         addChatMessage(charId, { role: 'assistant', content: "（她静静地坐在那里，不知道在想些什么）", timestamp: Date.now() });
     } finally {
+        if (activeAbortControllerRef.current === controller) {
+          activeAbortControllerRef.current = null;
+        }
+        setStreamingText('');
         setIsLoading(false);
     }
+  };
+
+  const handleStopAssistantReply = () => {
+    activeAbortControllerRef.current?.abort();
+    activeAbortControllerRef.current = null;
+    setStreamingText('');
+    setIsLoading(false);
   };
 
   const handleSend = async () => {
@@ -327,14 +360,17 @@ ${worldConfig.tavernDescription}
     if (!char || char.activeTask) return;
     const userMsg = inputText.trim();
     const historyBeforeUserMessage = useGameStore.getState().chatHistory[char.id] || [];
+    const controller = new AbortController();
+    activeAbortControllerRef.current = controller;
     setInputText('');
     setIsLoading(true);
     setStreamingText('');
-    
+    setActiveDeleteMessageKey(null);
+
     addChatMessage(char.id, { role: 'user', content: userMsg, timestamp: Date.now() });
 
     try {
-        await runAssistantTurn(char.id, userMsg, historyBeforeUserMessage, buildConversationContext(char));
+        await runAssistantTurn(char.id, userMsg, historyBeforeUserMessage, buildConversationContext(char), controller.signal);
 
         // Random affection up
         let newAffection = Math.min(100, char.affection + Math.floor(Math.random() * 2) + 1);
@@ -355,9 +391,16 @@ ${worldConfig.tavernDescription}
             state: 'idle'
         });
     } catch (e) {
+        if (isChatAbortError(e)) {
+          return;
+        }
         console.error(e);
         addChatMessage(char.id, { role: 'assistant', content: "（她似乎没有听到你的声音...）", timestamp: Date.now() });
     } finally {
+        if (activeAbortControllerRef.current === controller) {
+          activeAbortControllerRef.current = null;
+        }
+        setStreamingText('');
         setIsLoading(false);
     }
   };
@@ -594,13 +637,36 @@ ${worldConfig.tavernDescription}
                     {(!chatHistory[selectedCharId] || chatHistory[selectedCharId].length === 0) && !isLoading && !streamingText ? (
                       <p className="text-[#8B7E66] italic text-sm text-center m-auto">走近跟她聊聊天吧，她也许会跟你打招呼。</p>
                     ) : (
-                      (chatHistory[selectedCharId] || []).map((msg, idx) => (
-                        <div key={idx} className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
-                            <div className={`px-4 py-2 rounded-2xl max-w-[85%] text-sm ${msg.role === 'user' ? 'bg-[#5A5A40] text-white rounded-br-none' : 'bg-white text-[#4A3B28] rounded-bl-none shadow-sm border border-[#DCCBB5]'}`}>
+                      (chatHistory[selectedCharId] || []).map((msg, idx) => {
+                        const messageKey = getMessageUiKey(msg, idx);
+                        const isDeleteVisible = activeDeleteMessageKey === messageKey;
+
+                        return (
+                        <div key={messageKey} className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
+                            <div className="relative">
+                              <button
+                                type="button"
+                                onClick={() => setActiveDeleteMessageKey(prev => prev === messageKey ? null : messageKey)}
+                                className={`px-4 py-2 rounded-2xl max-w-[85%] text-sm text-left transition-colors ${msg.role === 'user' ? 'bg-[#5A5A40] text-white rounded-br-none hover:bg-[#4A4A35]' : 'bg-white text-[#4A3B28] rounded-bl-none shadow-sm border border-[#DCCBB5] hover:bg-[#F7F3EC]'}`}
+                              >
                                 {msg.content}
+                              </button>
+                              {isDeleteVisible && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    deleteChatMessage(selectedCharId, idx);
+                                    setActiveDeleteMessageKey(null);
+                                  }}
+                                  className={`absolute -bottom-7 ${msg.role === 'user' ? 'right-0' : 'left-0'} inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold bg-red-500 text-white hover:bg-red-600 transition-colors shadow-sm`}
+                                >
+                                  <Trash2 size={10} /> 删除
+                                </button>
+                              )}
                             </div>
                         </div>
-                      ))
+                      )})
                     )}
                     {isLoading && !streamingText && (
                         <div className="flex items-start">
@@ -631,11 +697,11 @@ ${worldConfig.tavernDescription}
                       disabled={isLoading || Boolean(characters[selectedCharId].activeTask)}
                     />
                     <button
-                      disabled={isLoading || !inputText.trim() || Boolean(characters[selectedCharId].activeTask)}
-                      onClick={handleSend}
-                      className="bg-[#5A5A40] hover:bg-[#4A4A35] text-white px-4 rounded-xl flex items-center justify-center transition-colors disabled:opacity-50 shadow-md"
+                      disabled={!isLoading && (!inputText.trim() || Boolean(characters[selectedCharId].activeTask))}
+                      onClick={isLoading ? handleStopAssistantReply : handleSend}
+                      className={`text-white px-4 rounded-xl flex items-center justify-center transition-colors shadow-md disabled:opacity-50 ${isLoading ? 'bg-red-500 hover:bg-red-600' : 'bg-[#5A5A40] hover:bg-[#4A4A35]'}`}
                     >
-                      <Send size={20} />
+                      {isLoading ? <Square size={20} /> : <Send size={20} />}
                     </button>
                   </div>
                 </>

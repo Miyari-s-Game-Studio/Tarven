@@ -1047,8 +1047,15 @@ export async function chatWithCharacter(
     userMessage: string,
     history: ChatMessage[],
     context: string = "",
-    onChunk?: (text: string) => void
+    onChunk?: (text: string) => void,
+    abortSignal?: AbortSignal
 ): Promise<ChatTurnResult> {
+    const throwIfAborted = () => {
+        if (abortSignal?.aborted) {
+            throw new Error('CHAT_ABORTED');
+        }
+    };
+
     const systemPrompt = `${getDialogueScalePolicyFromEnv()}
 你现在扮演游戏中的角色：${character.name}。
 角色设定：${character.description}。
@@ -1288,11 +1295,13 @@ export async function chatWithCharacter(
 
     try {
         async function runChatLoop(): Promise<ChatTurnResult> {
+            throwIfAborted();
             let currentMessages = [...messages];
             let fullText = "";
 
             // Allow maximum 3 tool roundtrips
             for (let i = 0; i < 3; i++) {
+                throwIfAborted();
                 const createObj: any = {
                     model: DEFAULT_OPENROUTER_CHAT_MODEL,
                     messages: currentMessages,
@@ -1309,6 +1318,7 @@ export async function chatWithCharacter(
                 const currentToolCalls: { [index: number]: OpenAI.Chat.ChatCompletionMessageToolCall } = {};
 
                 for await (const chunk of stream) {
+                    throwIfAborted();
                     const delta = chunk.choices[0]?.delta;
                     if (delta?.content) {
                         currentResponseText += delta.content;
@@ -1336,6 +1346,7 @@ export async function chatWithCharacter(
                 const toolCallsArray = Object.values(currentToolCalls);
 
                 if (toolCallsArray.length > 0) {
+                    throwIfAborted();
                     currentMessages.push({
                         role: "assistant",
                         content: currentResponseText || null,
@@ -1366,6 +1377,9 @@ export async function chatWithCharacter(
 
         return await runChatLoop();
     } catch (error) {
+        if ((error as Error)?.message === 'CHAT_ABORTED') {
+            return {reply: ''};
+        }
         console.error("OpenRouter API error:", error);
         try {
             const fallbackReply = await createTextCompletion([
