@@ -19,19 +19,19 @@ export function MobileLayout({ children, tabs, activeTab, onTabChange }: MobileL
   const [isWorldConfigOpen, setIsWorldConfigOpen] = useState(false);
   const rentPrice = worldConfig.rentPrice;
   const roomCapacity = worldConfig.roomCapacity;
-  const residentCount = Object.values(characters).filter(char => char.isInTavern).length;
+  const residentCount = Object.values(characters).filter(char => char.isInTavern && !char.activeTask).length;
 
   const handleEndDay = async () => {
     if (isEndingDay) return;
 
-    if (!(await showConfirm(`确定要结束今天吗？\n酒馆大厅中的角色将每人扣除 ${rentPrice}G 房租（如果付不起会掉好感）。`))) {
+    if (!(await showConfirm(`确定要结束今天吗？\n酒馆大厅中的角色将每人扣除 ${rentPrice}G 房租（如果付不起会掉好感），并在结算后自动安排可出发角色进行远征。`))) {
       return;
     }
 
     setIsEndingDay(true);
     try {
       const tavernCharacterIds = Object.values(characters)
-        .filter(char => char.isInTavern && (char.state === 'idle' || char.state === 'resting'))
+        .filter(char => char.isInTavern && (char.state === 'idle' || char.state === 'resting') && !char.activeTask)
         .map(char => char.id);
 
       await archiveCharacterChats({
@@ -47,7 +47,7 @@ export function MobileLayout({ children, tabs, activeTab, onTabChange }: MobileL
       const updatedStore = useGameStore.getState();
       const updatedCharacters = updatedStore.characters;
       const updatedRoomCapacity = updatedStore.worldConfig.roomCapacity;
-      const updatedResidentCount = Object.values(updatedCharacters).filter(char => char.isInTavern).length;
+      const updatedResidentCount = Object.values(updatedCharacters).filter(char => char.isInTavern && !char.activeTask).length;
       const arrivingResidents = result.tavernCharacterIds
         .map(id => updatedCharacters[id])
         .filter((char): char is (typeof updatedCharacters)[string] => Boolean(char));
@@ -55,6 +55,9 @@ export function MobileLayout({ children, tabs, activeTab, onTabChange }: MobileL
         .filter(char => char.isInTavern)
         .map(char => char.name);
       const summaryLines: string[] = [];
+      const departingExplorers = result.departingExplorationIds
+        .map(id => updatedCharacters[id])
+        .filter((char): char is (typeof updatedCharacters)[string] => Boolean(char));
 
       if (arrivingResidents.length > 0) {
         summaryLines.push(`明天将新增入住酒馆的角色：\n${arrivingResidents.map(char => `• ${char.name}（随身金币 ${char.gold || 0}G）`).join('\n')}`);
@@ -65,6 +68,12 @@ export function MobileLayout({ children, tabs, activeTab, onTabChange }: MobileL
           : `明天没有新的角色入住。\n现有住客名单保持不变：${residentNames.join('、')}`);
       } else {
         summaryLines.push('明天还没有新的角色入住酒馆。');
+      }
+
+      if (departingExplorers.length > 0) {
+        summaryLines.push(`今晚自动出发远征：${departingExplorers.map(char => char.name).join('、')}`);
+      } else {
+        summaryLines.push('今晚没有可出发的远征队。');
       }
 
 

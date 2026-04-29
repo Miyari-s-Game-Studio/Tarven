@@ -11,6 +11,16 @@ export interface CharacterPortraitSet {
   underwear: string;
 }
 
+export type CharacterTaskType = 'exploration' | 'shopping' | 'partTimeJob' | (string & {});
+
+export interface CharacterTask {
+  type: CharacterTaskType;
+  startedDay: number;
+  expectedReturnDay?: number;
+  status?: 'active' | 'paused' | 'returning';
+  meta?: Record<string, unknown>;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -32,7 +42,8 @@ export interface Character {
   statusSources?: Record<string, string>; // status ID -> source name
   inventory: Record<string, number>; // item ID -> count
   gold?: number; // character's own gold
-  state: 'idle' | 'exploring' | 'resting'; // resting means wiped out
+  state: 'idle' | 'exploring' | 'resting'; // exploring kept for legacy save compatibility
+  activeTask?: CharacterTask | null;
 }
 
 export interface Monster {

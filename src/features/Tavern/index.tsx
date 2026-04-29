@@ -6,7 +6,7 @@ import { chatWithCharacter } from '../../services/aiService';
 import { ChatSellRequest } from '../../services/chatTypes';
 import { Heart, Send, X, Info, MessageCircle, BookOpen } from 'lucide-react';
 import { ReplayList } from '../ReplayList';
-import { Character, CharacterPortraitMode, ChatMessage } from '../../game/types';
+import { Character, CharacterPortraitMode, ChatMessage, CharacterTask } from '../../game/types';
 
 export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }) {
   const { characters, statuses, items, gold, tavernLevel, worldConfig, updateCharacter, upgradeTavernCapacity, sellCharacterItemToPlayer, chatHistory, addChatMessage } = useGameStore();
@@ -20,12 +20,20 @@ export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }
   const hasTriggeredGreetingFor = useRef<Record<string, boolean>>({});
   const rentPrice = worldConfig.rentPrice;
   const roomCapacity = worldConfig.roomCapacity;
-  const occupiedRooms = Object.values(characters).filter(c => c.isInTavern).length;
+  const occupiedRooms = Object.values(characters).filter(c => c.isInTavern && !c.activeTask).length;
   const expansionCost = getTavernCapacityUpgradeCost(tavernLevel);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  const idleCharacters = Object.values(characters).filter(c => c.isInTavern && (c.state === 'idle' || c.state === 'resting'));
+  const tavernCharacters = Object.values(characters).filter(c => c.isInTavern);
+
+  const getTaskLabel = (task?: CharacterTask | null): string | null => {
+    if (!task) return null;
+    if (task.type === 'exploration') return '远征中';
+    if (task.type === 'shopping') return '外出采购';
+    if (task.type === 'partTimeJob') return '外出打工';
+    return '外出中';
+  };
 
   const resolvePortraitUrlByMode = (character: Character, mode: CharacterPortraitMode): string => {
     const set = character.portraitSet;
@@ -58,6 +66,8 @@ export function Tavern({ onOpenReplay }: { onOpenReplay?: (id: string) => void }
   useEffect(() => {
     if (selectedCharId) {
       const history = chatHistory[selectedCharId] || [];
+      const selectedChar = characters[selectedCharId];
+      if (!selectedChar || selectedChar.activeTask) return;
       if (history.length === 0 && !hasTriggeredGreetingFor.current[selectedCharId] && !isLoading) {
          hasTriggeredGreetingFor.current[selectedCharId] = true;
          triggerGreeting(selectedCharId);
@@ -224,6 +234,7 @@ ${worldConfig.tavernDescription}
     if (!selectedCharId || !inputText.trim() || isLoading) return;
     
     const char = characters[selectedCharId];
+    if (!char || char.activeTask) return;
     const userMsg = inputText.trim();
     const historyBeforeUserMessage = useGameStore.getState().chatHistory[char.id] || [];
     setInputText('');
@@ -291,14 +302,14 @@ ${worldConfig.tavernDescription}
         </div>
       </header>
 
-      {idleCharacters.length === 0 ? (
+      {tavernCharacters.length === 0 ? (
         <div className="flex flex-col items-center justify-center h-64 text-[#8B7E66]">
           <p>酒馆里空荡荡的，</p>
           <p className="text-sm mt-1">先去图鉴补充角色，再结束一天等待新住客入住吧。</p>
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-4">
-          {idleCharacters.map(char => (
+          {tavernCharacters.map(char => (
             <motion.div
               key={char.id}
               whileTap={{ scale: 0.95 }}
@@ -332,6 +343,11 @@ ${worldConfig.tavernDescription}
                 {char.state === 'resting' && (
                   <div className="absolute inset-0 bg-red-900/60 flex items-center justify-center">
                     <span className="text-white font-bold tracking-wider text-sm px-3 py-1 bg-red-500/80 rounded-full">重伤休息中</span>
+                  </div>
+                )}
+                {char.activeTask && (
+                  <div className="absolute bottom-1 left-1 bg-[#5A5A40]/90 text-white text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/20">
+                    {getTaskLabel(char.activeTask)}
                   </div>
                 )}
                 {/* Status Icons */}
@@ -480,6 +496,11 @@ ${worldConfig.tavernDescription}
               {modalTab === 'chat' && (
                 <>
                   <div className="bg-[#F5F2ED]/95 rounded-2xl p-4 border-2 border-[#8B7E66] shadow-xl min-h-48 max-h-64 overflow-y-auto flex flex-col space-y-3">
+                    {characters[selectedCharId].activeTask && (
+                      <div className="text-xs bg-[#5A5A40] text-white px-3 py-2 rounded-xl">
+                        {characters[selectedCharId].name} 当前{getTaskLabel(characters[selectedCharId].activeTask)}，暂时无法对话。
+                      </div>
+                    )}
                     {(!chatHistory[selectedCharId] || chatHistory[selectedCharId].length === 0) && !isLoading && !streamingText ? (
                       <p className="text-[#8B7E66] italic text-sm text-center m-auto">走近跟她聊聊天吧，她也许会跟你打招呼。</p>
                     ) : (
@@ -517,10 +538,10 @@ ${worldConfig.tavernDescription}
                       onKeyDown={(e) => e.key === 'Enter' && handleSend()}
                       placeholder="说点什么..."
                       className="flex-1 bg-white border-2 border-[#DCCBB5] rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-[#5A5A40] transition-colors text-[#4A3B28]"
-                      disabled={isLoading}
+                      disabled={isLoading || Boolean(characters[selectedCharId].activeTask)}
                     />
                     <button
-                      disabled={isLoading || !inputText.trim()}
+                      disabled={isLoading || !inputText.trim() || Boolean(characters[selectedCharId].activeTask)}
                       onClick={handleSend}
                       className="bg-[#5A5A40] hover:bg-[#4A4A35] text-white px-4 rounded-xl flex items-center justify-center transition-colors disabled:opacity-50 shadow-md"
                     >

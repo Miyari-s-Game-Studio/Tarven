@@ -6,6 +6,7 @@ import {
     CharacterAppearance,
     CharacterPortraitMode,
     CharacterPortraitSet,
+    CharacterTask,
     ExplorationState,
     GameState,
     Item,
@@ -19,6 +20,7 @@ import {runBattle} from '../game/battleEngine';
 
 interface DayAdvanceResult {
     tavernCharacterIds: string[];
+    departingExplorationIds: string[];
 }
 
 export const defaultWorldConfig: WorldConfig = {
@@ -95,10 +97,33 @@ function normalizeCharacter(char: Character): Character {
     };
     const restRawChar = {...(rawChar as any)};
     delete restRawChar.prepaidRentDays;
-    const inferredTavernState = rawChar.state !== 'exploring';
+    const inferredTavernState = rawChar.state === 'exploring'
+        ? true
+        : (rawChar.state === 'idle' || rawChar.state === 'resting');
     const normalizedGold = Number(rawChar.gold);
     const portraitMode: CharacterPortraitMode = rawChar.portraitMode === 'underwear' ? 'underwear' : 'outerwear';
     const portraitSet = normalizeCharacterPortraitSet(rawChar.portraitSet, rawChar.portraitUrl);
+
+    const normalizedTask: CharacterTask | null = rawChar.activeTask
+        ? {
+            type: rawChar.activeTask.type,
+            startedDay: Number(rawChar.activeTask.startedDay) || 0,
+            expectedReturnDay: Number.isFinite(Number(rawChar.activeTask.expectedReturnDay))
+                ? Number(rawChar.activeTask.expectedReturnDay)
+                : undefined,
+            status: rawChar.activeTask.status || 'active',
+            meta: rawChar.activeTask.meta && typeof rawChar.activeTask.meta === 'object'
+                ? {...rawChar.activeTask.meta}
+                : undefined,
+        }
+        : (rawChar.state === 'exploring'
+            ? {
+                type: 'exploration',
+                startedDay: 0,
+                status: 'active',
+                meta: {migratedFromLegacyState: true},
+            }
+            : null);
 
     return {
         ...restRawChar,
@@ -111,6 +136,7 @@ function normalizeCharacter(char: Character): Character {
         statusSources: rawChar.statusSources ? {...rawChar.statusSources} : undefined,
         inventory: {...(rawChar.inventory || {})},
         gold: Number.isFinite(normalizedGold) ? Math.max(0, Math.round(normalizedGold)) : 0,
+        activeTask: normalizedTask,
         isInTavern: typeof rawChar.isInTavern === 'boolean' ? rawChar.isInTavern : inferredTavernState,
         hasVisitedTavern: typeof rawChar.hasVisitedTavern === 'boolean'
             ? rawChar.hasVisitedTavern
@@ -410,9 +436,19 @@ export const useGameStore = create<GameStore>()(
                 const newChars = normalizeCharacters(state.characters);
                 team.forEach(id => {
                     if (newChars[id]) {
+                        const expectedReturnDay = (state.currentDay || 1) + newExploration.daysRequired;
                         newChars[id] = normalizeCharacter({
                             ...newChars[id],
-                            state: 'exploring',
+                            state: 'idle',
+                            activeTask: {
+                                type: 'exploration',
+                                status: 'active',
+                                startedDay: state.currentDay || 1,
+                                expectedReturnDay,
+                                meta: {
+                                    daysRequired: newExploration.daysRequired,
+                                },
+                            },
                         });
                     }
                 });
@@ -424,7 +460,11 @@ export const useGameStore = create<GameStore>()(
                 const normalizedWorldConfig = normalizeWorldConfig(state.worldConfig);
                 let newGold = state.gold;
                 const newChars = normalizeCharacters(state.characters);
-                const charIdsInTavern = Object.keys(newChars).filter(id => newChars[id].isInTavern && (newChars[id].state === 'idle' || newChars[id].state === 'resting'));
+                const charIdsInTavern = Object.keys(newChars).filter(id =>
+                    newChars[id].isInTavern
+                    && (newChars[id].state === 'idle' || newChars[id].state === 'resting')
+                    && !newChars[id].activeTask
+                );
 
                 // Base rent
                 const rentAmount = normalizedWorldConfig.rentPrice;
@@ -458,6 +498,7 @@ export const useGameStore = create<GameStore>()(
                 const newReplays = {...state.replays};
                 let activeExp = state.activeExploration ? {...state.activeExploration} : null;
                 let newExplorationHistory = state.explorationHistory || [];
+                const departingExplorationIds: string[] = [];
 
                 if (activeExp) {
                     activeExp.daysPassed += 1;
@@ -551,6 +592,7 @@ export const useGameStore = create<GameStore>()(
                         activeExp.team.forEach(id => {
                             if (newChars[id]) {
                                 newChars[id].state = newChars[id].hp > 0 ? 'idle' : 'resting';
+                                newChars[id].activeTask = null;
                                 if (newChars[id].hp <= 0) {
                                     newChars[id].hp = 1;
                                     newChars[id].statuses = Array.from(new Set([...newChars[id].statuses, 'status_wiped_out']));
@@ -571,10 +613,51 @@ export const useGameStore = create<GameStore>()(
                     }
                 }
 
+                // Auto-dispatch a new exploration team at day end if no exploration is currently active.
+                if (!state.activeExploration && !activeExp) {
+                    const candidates = Object.values(newChars).filter(char =>
+                        char.isInTavern
+                        && char.state === 'idle'
+                        && char.hp > 0
+                        && !char.activeTask
+                    );
+
+                    if (candidates.length > 0) {
+                        const shuffledCandidates = shuffleIds(candidates.map(char => char.id));
+                        const maxTeamSize = Math.min(3, shuffledCandidates.length);
+                        const teamSize = 1 + Math.floor(Math.random() * maxTeamSize);
+                        const team = shuffledCandidates.slice(0, teamSize);
+                        const daysRequired = 3 + Math.floor(Math.random() * 2);
+                        const expectedReturnDay = (state.currentDay || 1) + daysRequired;
+
+                        activeExp = {
+                            team,
+                            daysRequired,
+                            daysPassed: 0,
+                            log: ['探索开始了！少女们踏入了未知的领域。'],
+                        };
+
+                        team.forEach(id => {
+                            const char = newChars[id];
+                            if (!char) return;
+                            char.activeTask = {
+                                type: 'exploration',
+                                status: 'active',
+                                startedDay: state.currentDay || 1,
+                                expectedReturnDay,
+                                meta: {
+                                    daysRequired,
+                                },
+                            };
+                            departingExplorationIds.push(id);
+                        });
+                    }
+                }
+
                 const tavernCandidates = Object.values(newChars)
                     .filter(char => !char.isInTavern && (char.state === 'idle' || char.state === 'resting'))
                     .map(char => char.id);
-                const occupiedRooms = Object.values(newChars).filter(char => char.isInTavern).length;
+                const occupiedRooms = Object.values(newChars).filter(char => char.isInTavern && !char.activeTask).length;
                 const availableRooms = Math.max(0, roomCapacity - occupiedRooms);
                 const nextResidentCount = tavernCandidates.length === 0 || availableRooms === 0
                     ? 0
@@ -600,6 +683,7 @@ export const useGameStore = create<GameStore>()(
 
                 return {
                     tavernCharacterIds,
+                    departingExplorationIds,
                 };
             },
 
